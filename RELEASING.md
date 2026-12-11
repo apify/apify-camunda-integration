@@ -34,7 +34,8 @@ Releases are created by GitHub Actions workflow [`Create a release`](.github/wor
 ## Prerequisites
 
 - Workflow must run on `main` in an `apify/*` repository.
-- `APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN` secret must be configured.
+- `.github/app-token-policy.yaml` must allow the workflow: it gets an Apify Open Source Release Bot token from
+  `apify/actions/get-github-app-token` to push the release bump to the protected `main`. No secret is needed.
 
 ## If release fails mid-flight
 
