@@ -17,6 +17,7 @@ Quick fixes for common setup and runtime issues.
 |---|---|
 | Webhook not received | Make sure ngrok is running and current URL is set in **Camunda webhook URL**. Re-deploy process after changes. |
 | Process not visible in Operate | Check filters (including finished instances). |
+| One service task started several Apify runs | The run outlived the job timeout (5 minutes by default) and another connectors replica took the job. Use **Wait for Finish** `false` with an Intermediate Catch Event, or set `CONNECTOR_APIFY_TIMEOUT` (milliseconds) on the runtime. |
 | Process stuck at Intermediate Catch Event | Correlation mismatch: compare process variable with `connectorData.runId` from runtime logs. |
 | Activation fails with "Camunda webhook URL is not configured" | Fill **Camunda webhook URL** in inbound template and redeploy. |
 | `ProcessDefinitionImporter` errors | Confirm `audience=orchestration-api` in connector auth config. |

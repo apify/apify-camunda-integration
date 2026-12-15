@@ -279,6 +279,8 @@ Start a new execution of an Actor.
 - `true` (Synchronous): The process waits until the Actor run completes. Use for short-running tasks.
 - `false` (Asynchronous): The process starts the run and immediately moves to the next step. Use for long-running scrapes or with [Intermediate Catch Events](#intermediate-catch-event).
 
+> **Runs longer than the job timeout:** While the connector waits, Camunda holds the job for the job timeout, which defaults to 5 minutes. When a run takes longer, Camunda hands the same job out again. The connector then waits for the run it already started instead of starting a new one. This only works within one connectors runtime: if you run several replicas, another replica can pick up the job and start a second run. For runs that can take longer than a few minutes, use the [async pattern](#async-execution-with-parallel-gateway), or raise the job timeout with the `CONNECTOR_APIFY_TIMEOUT` environment variable on the connectors runtime (in milliseconds, e.g. `3600000` for one hour).
+
 ### Run task
 
 Execute a saved Actor task.
@@ -650,6 +652,7 @@ When an Apify inbound connector is triggered, it receives a payload with event a
 |-------|----------|
 | Apify connector not visible in the Modeler palette | Confirm the element template was both **uploaded and published** to your Modeler project (publishing is a separate step from upload). Make sure you are looking at the correct project. If the templates are present but the service task fails on deploy, the JAR is not loaded on your connectors runtime - see [Setting up the connectors runtime](#setting-up-the-connectors-runtime). |
 | Webhook not triggering | Ensure you have deployed the process. For Start Events, deploying automatically creates the webhook in Apify. Check the **Integrations** tab of your Actor in Apify Console to verify the webhook exists. |
+| One service task started several Apify runs | The run took longer than the job timeout (5 minutes by default) and a second connectors runtime replica picked up the job again. Use the [async pattern](#async-execution-with-parallel-gateway) for long runs, or set `CONNECTOR_APIFY_TIMEOUT` (milliseconds) on the connectors runtime above the longest expected run. See [Wait for Finish options](#run-actor). |
 | Process stuck at Intermediate Event | Check your **Correlation Keys**. The value in the process variable must *exactly* match the value in the webhook payload. Use Camunda Operate to inspect variable values. |
 | `401 Unauthorized` | Check your Apify API token. Create a new one in [Apify Console](https://console.apify.com/settings/integrations?createApiToken=true&for=Camunda&utm_source=camunda&utm_medium=integrations) if necessary. |
 | `Connection refused` on the orchestration REST port | A runtime running **outside** Docker (e.g. `LocalConnectorRuntime`) reaches the cluster on the host-mapped REST port, which differs by version: `8088` on 8.8, `8080` on 8.9 (the container always listens on `8080`). Point `CAMUNDA_CLIENT_RESTADDRESS` / `-Dcamunda.client.rest-address` at the right one. Only run **one Camunda version at a time** — run `docker compose down` before switching. |
