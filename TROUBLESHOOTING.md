@@ -18,6 +18,7 @@ Quick fixes for common setup and runtime issues.
 | Webhook not received | Make sure ngrok is running and current URL is set in **Camunda webhook URL**. Re-deploy process after changes. |
 | Process not visible in Operate | Check filters (including finished instances). |
 | Process stuck at Intermediate Catch Event | Correlation mismatch: compare process variable with `connectorData.runId` from runtime logs. |
+| Webhook deliveries fail with `401` in Apify Console | The request didn't carry the webhook secret from the webhook's headers template. Redeploy the process (or restart the runtime) so activation registers the secret again. |
 | Activation fails with "Camunda webhook URL is not configured" | Fill **Camunda webhook URL** in inbound template and redeploy. |
 | `ProcessDefinitionImporter` errors | Confirm `audience=orchestration-api` in connector auth config. |
 | `Failed to apply credentials` (400) | Re-check OAuth client credentials and realm config. |

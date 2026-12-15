@@ -1,6 +1,9 @@
 package io.camunda.connector.apify.inbound;
 
+import static io.camunda.connector.apify.inbound.InboundTestFixtures.AUTHORIZED_HEADERS;
 import static io.camunda.connector.apify.inbound.InboundTestFixtures.DEFAULT_TEST_WEBHOOK_URL;
+import static io.camunda.connector.apify.inbound.InboundTestFixtures.TEST_WEBHOOK_SECRET;
+import static io.camunda.connector.apify.inbound.InboundTestFixtures.activateWithTestSecret;
 import static io.camunda.connector.apify.inbound.InboundTestFixtures.OBJECT_MAPPER;
 import static io.camunda.connector.apify.inbound.InboundTestFixtures.VALID_WEBHOOK_RESPONSE;
 import static io.camunda.connector.apify.inbound.InboundTestFixtures.actorResolutionFailsMock;
@@ -311,6 +314,11 @@ class ApifyInboundExecutableTest {
     @DisplayName("Webhook Processing")
     class WebhookProcessingTests {
 
+        @BeforeEach
+        void activate() throws Exception {
+            activateWithTestSecret(executable);
+        }
+
         @Test
         void shouldProcessValidWebhookPayload() throws Exception {
             String webhookBody = """
@@ -342,7 +350,7 @@ class ApifyInboundExecutableTest {
         void shouldReturnErrorResultForEmptyBody() throws Exception {
             WebhookProcessingPayload payload = mock(WebhookProcessingPayload.class);
             when(payload.rawBody()).thenReturn(null);
-            when(payload.headers()).thenReturn(Map.of());
+            when(payload.headers()).thenReturn(AUTHORIZED_HEADERS);
             when(payload.params()).thenReturn(Map.of());
 
             WebhookResult result = executable.triggerWebhook(payload);
@@ -377,7 +385,8 @@ class ApifyInboundExecutableTest {
 
             Map<String, String> headers = Map.of(
                     "Content-Type", "application/json",
-                    "X-Custom-Header", "custom-value");
+                    "X-Custom-Header", "custom-value",
+                    "Authorization", "Bearer " + TEST_WEBHOOK_SECRET);
             Map<String, String> params = Map.of("queryParam", "paramValue");
 
             WebhookProcessingPayload payload = createMockPayload(webhookBody, headers, params);
@@ -386,7 +395,10 @@ class ApifyInboundExecutableTest {
 
             assertThat(result).isNotNull();
             assertThat(result.request()).isNotNull();
-            assertThat(result.request().headers()).isEqualTo(headers);
+            // The webhook secret must not reach process variables.
+            assertThat(result.request().headers()).isEqualTo(Map.of(
+                    "Content-Type", "application/json",
+                    "X-Custom-Header", "custom-value"));
             assertThat(result.request().params()).isEqualTo(params);
         }
 
