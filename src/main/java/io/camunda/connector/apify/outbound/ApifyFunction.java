@@ -557,6 +557,12 @@ public class ApifyFunction implements OutboundConnectorFunction {
    * while the first execution is still polling, so without this every timeout would start, and
    * bill, another run. The entry is removed once waiting ends, so a Zeebe retry after a failure
    * starts a fresh run. The registry is per JVM: runtime replicas don't share it.
+   *
+   * <p>The overlap depends on the connectors runtime running job handlers concurrently, which it
+   * does by default: 8.9+ bundles give each job its own virtual thread
+   * ({@code OutboundConnectorsAutoConfiguration}), and the 8.8 bundle sets
+   * {@code camunda.client.execution-threads=10}. The plain Camunda client default of one thread
+   * would never overlap a job with its own re-activation.
    */
   private String startOrJoinRunAndWait(
       long elementInstanceKey, ApifyClient apifyClient, String authToken, RunStarter startRun)
