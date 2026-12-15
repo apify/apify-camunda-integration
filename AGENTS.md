@@ -145,7 +145,7 @@ so it is retried too.
   `release.yml`, `COMPATIBILITY.md`, `README.md` and `CONTRIBUTING.md`, following the checklist in
   `RELEASING.md`.
 - **Releases are workflow-only** ("Create a release", run from `main`). git-cliff picks the bump
-  from Conventional Commits, and a service-account token pushes the `pom.xml` version and
+  from Conventional Commits, and an Open Source Release Bot app token pushes the `pom.xml` version and
   `CHANGELOG.md` to `main`. Don't bump the version or tag by hand. Commit messages must follow
   Conventional Commits.
 - Outbound tests call private `ApifyFunction` methods by name via reflection, so renaming a

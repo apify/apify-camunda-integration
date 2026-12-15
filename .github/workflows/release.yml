@@ -89,27 +89,25 @@ jobs:
       name: automation
       deployment: false
     permissions:
-      contents: write  # Required to commit CHANGELOG.md + pom.xml back to main.
+      contents: read
+      id-token: write  # Required by get-github-app-token.
     outputs:
       changelog_commitish: ${{ steps.commit.outputs.sha }}
     steps:
-      # Fail fast if the service-account token isn't configured. We need it because
-      # the commit step below pushes to a branch-protected `main`; the default
-      # GITHUB_TOKEN cannot bypass branch protection. Apify provisions
-      # APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN across their release workflows.
-      - name: Verify service account token is set
-        env:
-          SERVICE_ACCOUNT_TOKEN: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
-        run: |
-          if [ -z "$SERVICE_ACCOUNT_TOKEN" ]; then
-            echo "::error title=Missing secret::APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN is not set. The release workflow needs it to push the version bump + CHANGELOG commit to a branch-protected main. Add it in Settings → Secrets and variables → Actions."
-            exit 1
-          fi
+      # The commit step below pushes CHANGELOG.md + pom.xml to a branch-protected `main`;
+      # the default GITHUB_TOKEN cannot bypass branch protection, the Open Source Release Bot can.
+      - name: Get Open Source Release Bot token
+        id: app-token
+        uses: apify/actions/get-github-app-token@fdcde7e606040a4668377b94402d43f37acd5b19 # v1.15.0
+        with:
+          app: apify-open-source-release-bot
+          permissions: |
+            contents: write
 
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
