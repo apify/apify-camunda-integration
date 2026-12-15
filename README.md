@@ -216,13 +216,14 @@ The **Apify API token** field on every template is the single entry point for th
 
 ### Security model
 
-The Apify API token is user-supplied through the **Apify API token** field on each element template; the connector does not collect, request, or generate any credentials of its own. Operationally:
+The Apify API token is user-supplied through the **Apify API token** field on each element template; the connector does not collect or request any other credentials. Operationally:
 
 - **Storage:** The token lives in the Camunda process where the designer placed it. Using a [Camunda Secret](https://docs.camunda.io/docs/components/console/manage-clusters/manage-secrets/) keeps it out of the BPMN XML.
 - **Logging:** The connector never logs the token, neither in plain text nor hashed, at any log level.
 - **Persistence:** The connector does not write the token to disk, to local state, or to any store outside the Camunda process.
 - **Transport:** The token is sent only to `api.apify.com` over HTTPS with TLS 1.2 or higher. It is never sent to any third-party endpoint.
 - **Webhook URL field:** The **Camunda webhook URL** value is treated as configuration, not as a credential, since it is the public address of your own Camunda runtime.
+- **Webhook source authentication:** When an inbound connector registers its webhook, it generates a random secret and stores it in the webhook's headers template in Apify. Apify sends it as an `Authorization: Bearer` header with every delivery, and the connector answers `401` to any request without it, before the request reaches your process. The header is removed from the request data passed to the process. Anyone who can read the webhook in Apify Console or through the API with your token can see the secret.
 
 For vulnerability disclosure, see [SECURITY.md](SECURITY.md).
 
@@ -653,6 +654,7 @@ When an Apify inbound connector is triggered, it receives a payload with event a
 | Apify connector not visible in the Modeler palette | Confirm the element template was both **uploaded and published** to your Modeler project (publishing is a separate step from upload). Make sure you are looking at the correct project. If the templates are present but the service task fails on deploy, the JAR is not loaded on your connectors runtime - see [Setting up the connectors runtime](#setting-up-the-connectors-runtime). |
 | Webhook not triggering | Ensure you have deployed the process. For Start Events, deploying automatically creates the webhook in Apify. Check the **Integrations** tab of your Actor in Apify Console to verify the webhook exists. |
 | One service task started several Apify runs | The run took longer than the job timeout (5 minutes by default) and a second connectors runtime replica picked up the job again. Use the [async pattern](#async-execution-with-parallel-gateway) for long runs, or set `CONNECTOR_APIFY_TIMEOUT` (milliseconds) on the connectors runtime above the longest expected run. See [Wait for Finish options](#run-actor). |
+| Apify Console shows webhook deliveries failing with `401` | The delivery didn't carry the webhook secret the connector expects. This happens for deliveries dispatched before you upgraded from a connector version without webhook authentication, or if someone edited the webhook's headers template in Apify. Redeploy the process (or restart the connectors runtime) so the connector registers its secret again. |
 | Process stuck at Intermediate Event | Check your **Correlation Keys**. The value in the process variable must *exactly* match the value in the webhook payload. Use Camunda Operate to inspect variable values. |
 | `401 Unauthorized` | Check your Apify API token. Create a new one in [Apify Console](https://console.apify.com/settings/integrations?createApiToken=true&for=Camunda&utm_source=camunda&utm_medium=integrations) if necessary. |
 | `Connection refused` on the orchestration REST port | A runtime running **outside** Docker (e.g. `LocalConnectorRuntime`) reaches the cluster on the host-mapped REST port, which differs by version: `8088` on 8.8, `8080` on 8.9 (the container always listens on `8080`). Point `CAMUNDA_CLIENT_RESTADDRESS` / `-Dcamunda.client.rest-address` at the right one. Only run **one Camunda version at a time** — run `docker compose down` before switching. |

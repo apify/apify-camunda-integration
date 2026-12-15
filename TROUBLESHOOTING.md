@@ -19,6 +19,7 @@ Quick fixes for common setup and runtime issues.
 | Process not visible in Operate | Check filters (including finished instances). |
 | One service task started several Apify runs | The run outlived the job timeout (5 minutes by default) and another connectors replica took the job. Use **Wait for Finish** `false` with an Intermediate Catch Event, or set `CONNECTOR_APIFY_TIMEOUT` (milliseconds) on the runtime. |
 | Process stuck at Intermediate Catch Event | Correlation mismatch: compare process variable with `connectorData.runId` from runtime logs. |
+| Webhook deliveries fail with `401` in Apify Console | The request didn't carry the webhook secret from the webhook's headers template. Redeploy the process (or restart the runtime) so activation registers the secret again. |
 | Activation fails with "Camunda webhook URL is not configured" | Fill **Camunda webhook URL** in inbound template and redeploy. |
 | `ProcessDefinitionImporter` errors | Confirm `audience=orchestration-api` in connector auth config. |
 | `Failed to apply credentials` (400) | Re-check OAuth client credentials and realm config. |

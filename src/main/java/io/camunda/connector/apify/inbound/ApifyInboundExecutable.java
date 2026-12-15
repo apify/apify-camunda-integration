@@ -10,6 +10,8 @@ import io.camunda.connector.api.annotation.InboundConnector;
 import io.camunda.connector.api.inbound.Health;
 import io.camunda.connector.api.inbound.InboundConnectorContext;
 import io.camunda.connector.api.inbound.webhook.MappedHttpRequest;
+import io.camunda.connector.api.inbound.webhook.WebhookConnectorException;
+import io.camunda.connector.api.inbound.webhook.WebhookConnectorException.WebhookSecurityException;
 import io.camunda.connector.api.inbound.webhook.WebhookConnectorExecutable;
 import io.camunda.connector.api.inbound.webhook.WebhookHttpResponse;
 import io.camunda.connector.api.inbound.webhook.WebhookProcessingPayload;
@@ -28,7 +30,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -50,10 +55,20 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
             "ACTOR.RUN.TIMED_OUT",
             "ACTOR.RUN.ABORTED");
     private static final String PAYLOAD_TEMPLATE = ApifyPayloadTemplate.getContent();
+    private static final String AUTHORIZATION_HEADER = "Authorization";
+    private static final String BEARER_PREFIX = "Bearer ";
+    private static final String PARSE_FAILURE_MESSAGE = "Failed to parse Apify webhook body as ApifyInboundEvent.";
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private InboundConnectorContext context;
     private ApifyInboundProperties properties;
     private String callbackUrl;
     private String webhookId;
+    /**
+     * Secret that Apify sends as {@code Authorization: Bearer <secret>} with every delivery, through
+     * the webhook's headers template. Apify webhooks carry no signature, so this is how requests
+     * from anyone else who learns the inbound URL are rejected.
+     */
+    private volatile String webhookSecret;
     private ApifyClient apifyClient;
 
     /**
@@ -80,7 +95,7 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
             final var resolvedResourceId = resolveResourceId(properties.getNormalizedResourceId());
 
             // Create webhook in Apify
-            createApifyWebhook(resolvedResourceId);
+            createApifyWebhook(resolvedResourceId, generateWebhookSecret());
             LOGGER.info("Successfully created Apify webhook with webhook ID: {}.", webhookId);
             context.reportHealth(Health.up());
         } catch (Exception e) {
@@ -116,6 +131,7 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
         if (webhookId != null && apifyClient != null && properties != null) {
             final var currentWebhookId = webhookId;
             webhookId = null;
+            webhookSecret = null;
             LOGGER.info("Deactivating Apify webhook with webhook ID: {}.", currentWebhookId);
             try {
                 apifyClient.deleteWebhook(properties.authentication().token(), currentWebhookId);
@@ -135,31 +151,42 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
      * Processes incoming webhook requests from Apify.
      * 
      * @param payload The webhook payload containing headers and body.
+     * <p>Every {@link WebhookResult} returned here is correlated by the runtime, so a request that
+     * must not reach the process is rejected by throwing a {@link WebhookConnectorException}, which
+     * the runtime turns into the HTTP status without correlating.
+     *
      * @return WebhookResult indicating how to handle the webhook.
-     * @throws Exception If processing fails.
+     * @throws WebhookConnectorException If the request is rejected (401, 400) or cannot be processed (500).
      */
     @Override
     public WebhookResult triggerWebhook(WebhookProcessingPayload payload) throws Exception {
         LOGGER.debug("Received Apify webhook payload.");
 
+        verifyWebhookSecret(payload.headers());
+
         byte[] rawBody = payload.rawBody();
 
         if (rawBody == null || rawBody.length == 0) {
             LOGGER.warn("Received Apify webhook with empty body.");
-            return createErrorResult(payload, "Received Apify webhook with empty body.", 400);
+            throw new WebhookConnectorException(400, "Received Apify webhook with empty body.");
+        }
+
+        JsonNode jsonNode;
+        ApifyInboundEvent event;
+        try {
+            jsonNode = OBJECT_MAPPER.readTree(new String(rawBody, StandardCharsets.UTF_8));
+            event = OBJECT_MAPPER.treeToValue(jsonNode, ApifyInboundEvent.class);
+        } catch (JsonProcessingException e) {
+            LOGGER.warn("Failed to parse Apify webhook body as ApifyInboundEvent.", e);
+            throw new WebhookConnectorException(400, PARSE_FAILURE_MESSAGE);
+        }
+
+        if (event == null) {
+            LOGGER.warn("Failed to parse Apify webhook body as ApifyInboundEvent.");
+            throw new WebhookConnectorException(400, PARSE_FAILURE_MESSAGE);
         }
 
         try {
-            String bodyString = new String(rawBody, StandardCharsets.UTF_8);
-            JsonNode jsonNode = OBJECT_MAPPER.readTree(bodyString);
-
-            ApifyInboundEvent event = OBJECT_MAPPER.treeToValue(jsonNode, ApifyInboundEvent.class);
-
-            if (event == null) {
-                LOGGER.warn("Failed to parse Apify webhook body as ApifyInboundEvent.");
-                return createErrorResult(payload, "Failed to parse Apify webhook body as ApifyInboundEvent.", 400);
-            }
-
             // Build the result map to pass to the process
             ApifyWebhookResponse connectorData = buildConnectorData(event);
 
@@ -167,18 +194,16 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
             Object parsedBody = OBJECT_MAPPER.treeToValue(jsonNode, Object.class);
             MappedHttpRequest mappedRequest = new MappedHttpRequest(
                     parsedBody,
-                    payload.headers(),
+                    withoutAuthorization(payload.headers()),
                     payload.params());
 
             // Return successful result with correlation data
             return createSuccessResult(mappedRequest, connectorData);
 
-        } catch (JsonProcessingException e) {
-            LOGGER.warn("Failed to parse Apify webhook body as ApifyInboundEvent.", e);
-            return createErrorResult(payload, "Failed to parse Apify webhook body as ApifyInboundEvent.", 400);
         } catch (Exception e) {
             LOGGER.error("Failed to process Apify webhook as ApifyInboundEvent: {}.", e.getMessage(), e);
-            return createErrorResult(payload, "Failed to process Apify webhook as ApifyInboundEvent: " + e.getMessage() + ".", 500);
+            throw new WebhookConnectorException(500,
+                    "Failed to process Apify webhook as ApifyInboundEvent: " + e.getMessage() + ".");
         }
     }
 
@@ -243,15 +268,22 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
     }
 
     /**
-     * Creates a webhook subscription in Apify for the configured resource.
-     * 
+     * Creates a webhook subscription in Apify for the configured resource and sets
+     * {@link #webhookSecret}.
+     *
+     * <p>When the idempotency key matches an existing webhook (a runtime restart, or another runtime
+     * replica), Apify returns that webhook unchanged, so its registered secret is adopted instead of
+     * {@code newSecret}. A webhook without one (created by an older connector version) gets
+     * {@code newSecret} added.
+     *
      * @param resolvedResourceId The resolved Apify resource ID.
+     * @param newSecret          The secret to register if the webhook doesn't have one yet.
      * @throws IOException If the webhook creation fails.
      */
-    private void createApifyWebhook(String resolvedResourceId) throws IOException {
+    private void createApifyWebhook(String resolvedResourceId, String newSecret) throws IOException {
         LOGGER.debug("Creating Apify webhook with callback URL: {}.", callbackUrl);
 
-        String webhookJson = buildWebhookPayload(resolvedResourceId);
+        String webhookJson = buildWebhookPayload(resolvedResourceId, newSecret);
 
         // Create the webhook
         ApifyClient.ResponseResult result = apifyClient.createWebhook(properties.authentication().token(), webhookJson);
@@ -270,6 +302,86 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
         } else {
             throw new IOException("Failed to extract webhook ID from response: " + responseBody);
         }
+
+        String registeredSecret = extractBearerSecret(dataNode.path("headersTemplate").asText(null));
+        if (registeredSecret != null) {
+            webhookSecret = registeredSecret;
+            return;
+        }
+
+        LOGGER.info("Apify webhook {} has no webhook secret yet, adding one.", webhookId);
+        ObjectNode update = OBJECT_MAPPER.createObjectNode();
+        update.put("headersTemplate", buildHeadersTemplate(newSecret));
+        apifyClient.updateWebhook(properties.authentication().token(), webhookId, OBJECT_MAPPER.writeValueAsString(update));
+        webhookSecret = newSecret;
+    }
+
+    /**
+     * Rejects a delivery that doesn't carry {@link #webhookSecret}. Throwing (rather than returning an
+     * error result) makes the runtime answer 401 without correlating the request.
+     */
+    private void verifyWebhookSecret(Map<String, String> headers) {
+        final var expected = webhookSecret;
+        final var presented = findHeader(headers, AUTHORIZATION_HEADER);
+        if (expected == null || presented == null || !MessageDigest.isEqual(
+                (BEARER_PREFIX + expected).getBytes(StandardCharsets.UTF_8),
+                presented.getBytes(StandardCharsets.UTF_8))) {
+            LOGGER.warn("Rejected an Apify webhook request without a valid webhook secret.");
+            throw new WebhookSecurityException(401, WebhookSecurityException.Reason.INVALID_CREDENTIALS,
+                    "Missing or invalid Apify webhook secret.");
+        }
+    }
+
+    private static String findHeader(Map<String, String> headers, String name) {
+        if (headers == null) {
+            return null;
+        }
+        return headers.entrySet().stream()
+                .filter(entry -> name.equalsIgnoreCase(entry.getKey()))
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * Drops the webhook secret from the headers passed to the process, so it doesn't end up in
+     * process variables.
+     */
+    private static Map<String, String> withoutAuthorization(Map<String, String> headers) {
+        if (headers == null) {
+            return null;
+        }
+        Map<String, String> filtered = new LinkedHashMap<>(headers);
+        filtered.keySet().removeIf(AUTHORIZATION_HEADER::equalsIgnoreCase);
+        return filtered;
+    }
+
+    private static String generateWebhookSecret() {
+        byte[] secret = new byte[32];
+        SECURE_RANDOM.nextBytes(secret);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+    }
+
+    private static String buildHeadersTemplate(String secret) throws JsonProcessingException {
+        return OBJECT_MAPPER.writeValueAsString(Map.of(AUTHORIZATION_HEADER, BEARER_PREFIX + secret));
+    }
+
+    /**
+     * Reads the secret from a webhook's headers template, or returns null when it has none.
+     */
+    private static String extractBearerSecret(String headersTemplate) {
+        if (headersTemplate == null || headersTemplate.isBlank()) {
+            return null;
+        }
+        try {
+            String authorization = OBJECT_MAPPER.readTree(headersTemplate).path(AUTHORIZATION_HEADER).asText("");
+            if (authorization.startsWith(BEARER_PREFIX) && authorization.length() > BEARER_PREFIX.length()) {
+                return authorization.substring(BEARER_PREFIX.length());
+            }
+        } catch (JsonProcessingException e) {
+            LOGGER.warn("Apify webhook headers template is not valid JSON, replacing it.");
+        }
+        return null;
     }
 
     /**
@@ -326,10 +438,11 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
      * Builds the JSON payload for creating an Apify webhook.
      * 
      * @param resolvedResourceId The resolved Apify resource ID.
+     * @param secret             The webhook secret to send in the headers template.
      * @return The JSON payload for creating an Apify webhook.
      * @throws JsonProcessingException If the JSON payload cannot be created.
      */
-    private String buildWebhookPayload(String resolvedResourceId) throws JsonProcessingException {
+    private String buildWebhookPayload(String resolvedResourceId, String secret) throws JsonProcessingException {
         LOGGER.debug("Building Apify webhook payload with callback URL: {}.", callbackUrl);
         ObjectNode webhookNode = OBJECT_MAPPER.createObjectNode();
 
@@ -346,6 +459,7 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
         webhookNode.put("requestUrl", callbackUrl);
         webhookNode.put("payloadTemplate", PAYLOAD_TEMPLATE);
         webhookNode.put("shouldInterpolateStrings", true);
+        webhookNode.put("headersTemplate", buildHeadersTemplate(secret));
         webhookNode.put("idempotencyKey", generateIdempotencyKey(callbackUrl, resolvedResourceId));
 
         return OBJECT_MAPPER.writeValueAsString(webhookNode);
@@ -397,23 +511,6 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
     }
 
     /**
-     * Creates an error WebhookResult.
-     * 
-     * @param payload      The WebhookProcessingPayload object.
-     * @param errorMessage The error message.
-     * @return The WebhookResult object.
-     */
-    private WebhookResult createErrorResult(WebhookProcessingPayload payload, String errorMessage, int statusCode) {
-        LOGGER.debug("Creating error WebhookResult with error message: {}.", errorMessage);
-        MappedHttpRequest request = new MappedHttpRequest(
-                null,
-                payload.headers(),
-                payload.params());
-
-        return new ErrorWebhookResult(request, errorMessage, statusCode);
-    }
-
-    /**
      * Record-based implementation of WebhookResult for successful webhook
      * processing.
      * Returns HTTP 200 with a success status.
@@ -432,32 +529,6 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
                     Map.of("status", "ok"),
                     Map.of("Content-Type", "application/json"),
                     200);
-        }
-    }
-
-    /**
-     * Record-based implementation of WebhookResult for error cases.
-     * Returns error HTTP status code and error message.
-     * 
-     * @param request      The MappedHttpRequest object.
-     * @param errorMessage The error message.
-     * @return The WebhookResult object.
-     */
-    private record ErrorWebhookResult(
-            MappedHttpRequest request,
-            String errorMessage, int statusCode) implements WebhookResult {
-
-        @Override
-        public Map<String, Object> connectorData() {
-            return Map.of("error", errorMessage);
-        }
-
-        @Override
-        public Function<WebhookResultContext, WebhookHttpResponse> response() {
-            return ctx -> new WebhookHttpResponse(
-                    Map.of("error", errorMessage),
-                    Map.of("Content-Type", "application/json"),
-                    statusCode);
         }
     }
 }
