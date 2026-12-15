@@ -73,22 +73,44 @@ class ApifyInboundWebhookAuthTest {
             // Webhooks created by connector versions without source authentication have no
             // headers template, so the secret has to be added to them.
             ApifyInboundExecutable executable = new ApifyInboundExecutable();
-            String createdSecret;
-            try (MockedConstruction<ApifyClient> mocked = Mockito.mockConstruction(ApifyClient.class,
-                    defaultActorClientMock())) {
-                executable.activate(context());
-                ApifyClient client = mocked.constructed().get(0);
-                ArgumentCaptor<String> created = ArgumentCaptor.forClass(String.class);
-                verify(client).createWebhook(eq("test-token"), created.capture());
-                createdSecret = bearerSecret(created.getValue());
+            String addedSecret = activateAndCaptureAddedSecret(executable, context());
 
-                ArgumentCaptor<String> update = ArgumentCaptor.forClass(String.class);
-                verify(client).updateWebhook(eq("test-token"), eq("webhook-123"), update.capture());
-                assertThat(bearerSecret(update.getValue())).isEqualTo(createdSecret);
-            }
-
-            assertThat(executable.triggerWebhook(payload("Authorization", "Bearer " + createdSecret))
+            assertThat(addedSecret).matches("[A-Za-z0-9_-]{43}");
+            assertThat(executable.triggerWebhook(payload("Authorization", "Bearer " + addedSecret))
                     .connectorData()).containsEntry("runId", "run123");
+        }
+
+        @Test
+        void replicasAddTheSameSecretToAnExistingWebhookThatHasNone() throws Exception {
+            // Replicas that activate at the same moment all PUT a secret, and Apify keeps the last
+            // one. They must agree on it, or the replicas whose PUT lost reject every delivery.
+            String first = activateAndCaptureAddedSecret(new ApifyInboundExecutable(), context());
+            String second = activateAndCaptureAddedSecret(new ApifyInboundExecutable(), context());
+
+            assertThat(second).isEqualTo(first);
+        }
+
+        @Test
+        void addedSecretDiffersPerWebhookAndToken() throws Exception {
+            String base = activateAndCaptureAddedSecret(new ApifyInboundExecutable(), context());
+            String otherActor = activateAndCaptureAddedSecret(new ApifyInboundExecutable(),
+                    createMockContext("test-token", ACTOR, "other-actor-id", "test-context-123"));
+            String otherToken = activateAndCaptureAddedSecret(new ApifyInboundExecutable(),
+                    createMockContext("other-token", ACTOR, "my-actor-id", "test-context-123"));
+
+            assertThat(otherActor).isNotEqualTo(base);
+            assertThat(otherToken).isNotEqualTo(base);
+        }
+    }
+
+    private static String activateAndCaptureAddedSecret(
+            ApifyInboundExecutable executable, InboundConnectorContext context) throws Exception {
+        try (MockedConstruction<ApifyClient> mocked = Mockito.mockConstruction(ApifyClient.class,
+                defaultActorClientMock())) {
+            executable.activate(context);
+            ArgumentCaptor<String> update = ArgumentCaptor.forClass(String.class);
+            verify(mocked.constructed().get(0)).updateWebhook(anyString(), eq("webhook-123"), update.capture());
+            return bearerSecret(update.getValue());
         }
     }
 

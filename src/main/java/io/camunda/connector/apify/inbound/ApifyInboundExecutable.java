@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -37,6 +38,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Apify Inbound Connector implementation that listens for Apify webhook events.
@@ -273,11 +276,11 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
      *
      * <p>When the idempotency key matches an existing webhook (a runtime restart, or another runtime
      * replica), Apify returns that webhook unchanged, so its registered secret is adopted instead of
-     * {@code newSecret}. A webhook without one (created by an older connector version) gets
-     * {@code newSecret} added.
+     * {@code newSecret}. A webhook without one (created by an older connector version) gets a
+     * secret from {@link #deriveWebhookSecret(String, String)} added.
      *
      * @param resolvedResourceId The resolved Apify resource ID.
-     * @param newSecret          The secret to register if the webhook doesn't have one yet.
+     * @param newSecret          The secret to create a new webhook with.
      * @throws IOException If the webhook creation fails.
      */
     private void createApifyWebhook(String resolvedResourceId, String newSecret) throws IOException {
@@ -311,9 +314,11 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
 
         LOGGER.info("Apify webhook {} has no webhook secret yet, adding one.", webhookId);
         ObjectNode update = OBJECT_MAPPER.createObjectNode();
-        update.put("headersTemplate", buildHeadersTemplate(newSecret));
+        String addedSecret = deriveWebhookSecret(properties.authentication().token(),
+                generateIdempotencyKey(callbackUrl, resolvedResourceId));
+        update.put("headersTemplate", buildHeadersTemplate(addedSecret));
         apifyClient.updateWebhook(properties.authentication().token(), webhookId, OBJECT_MAPPER.writeValueAsString(update));
-        webhookSecret = newSecret;
+        webhookSecret = addedSecret;
     }
 
     /**
@@ -354,6 +359,22 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
         Map<String, String> filtered = new LinkedHashMap<>(headers);
         filtered.keySet().removeIf(AUTHORIZATION_HEADER::equalsIgnoreCase);
         return filtered;
+    }
+
+    /**
+     * Secret for an existing webhook that has none. Runtime replicas activating at the same moment
+     * each PUT a secret and Apify keeps the last one, so they must all derive the same value from
+     * what they share. Computing it needs the Apify token, which can read the webhook anyway.
+     */
+    private static String deriveWebhookSecret(String token, String idempotencyKey) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] secret = mac.doFinal(("webhook-secret:" + idempotencyKey).getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 not available", e);
+        }
     }
 
     private static String generateWebhookSecret() {

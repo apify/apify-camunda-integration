@@ -60,13 +60,12 @@ Apify's webhook delivery does not include an HMAC signature, so the inbound conn
 - On activation, the connector generates a 32-byte secret with `SecureRandom` and registers it in the webhook's `headersTemplate` as `Authorization: Bearer <secret>`. Apify sends that header with every delivery.
 - Each incoming request is checked before its body is read. A missing or wrong header is answered with `401`, and the request is not correlated, so it cannot start or advance a process instance.
 - The comparison is constant-time (`MessageDigest.isEqual`), and the `Authorization` header is removed from the request data passed to the process, so the secret does not end up in process variables.
-- When the webhook already exists (a runtime restart or another runtime replica reuses it through the idempotency key), the connector adopts the secret already registered in Apify. A webhook created by a connector version without this check gets a secret added on its next activation.
+- When the webhook already exists (a runtime restart or another runtime replica reuses it through the idempotency key), the connector adopts the secret already registered in Apify. A webhook created by a connector version without this check gets a secret added on its next activation. That secret is an HMAC-SHA256 of the webhook's idempotency key under the Apify token, so runtime replicas activating at the same moment all add the same value.
 
 **Remaining limitations:**
 
 - The secret is stored in the webhook definition in Apify. Anyone who can read the webhook in Apify Console, or call the Apify API with the token, can read it. Protect the Apify token as before.
 - After upgrading from a connector version without this check, deliveries dispatched before the next activation carry no secret and are rejected.
-- If several runtime replicas activate the same pre-existing webhook without a secret at the same moment, they can each add a different secret, and the replicas whose secret was overwritten reject deliveries until their next activation.
 - Correlation is routing, not authentication. Keep validating process variables derived from `connectorData` where they drive sensitive steps, for example by checking that `defaultDatasetId` belongs to your account before reading from it.
 
 ## Public disclosure
