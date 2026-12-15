@@ -10,6 +10,7 @@ import io.camunda.connector.api.annotation.InboundConnector;
 import io.camunda.connector.api.inbound.Health;
 import io.camunda.connector.api.inbound.InboundConnectorContext;
 import io.camunda.connector.api.inbound.webhook.MappedHttpRequest;
+import io.camunda.connector.api.inbound.webhook.WebhookConnectorException;
 import io.camunda.connector.api.inbound.webhook.WebhookConnectorException.WebhookSecurityException;
 import io.camunda.connector.api.inbound.webhook.WebhookConnectorExecutable;
 import io.camunda.connector.api.inbound.webhook.WebhookHttpResponse;
@@ -56,6 +57,7 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
     private static final String PAYLOAD_TEMPLATE = ApifyPayloadTemplate.getContent();
     private static final String AUTHORIZATION_HEADER = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
+    private static final String PARSE_FAILURE_MESSAGE = "Failed to parse Apify webhook body as ApifyInboundEvent.";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private InboundConnectorContext context;
     private ApifyInboundProperties properties;
@@ -149,8 +151,12 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
      * Processes incoming webhook requests from Apify.
      * 
      * @param payload The webhook payload containing headers and body.
+     * <p>Every {@link WebhookResult} returned here is correlated by the runtime, so a request that
+     * must not reach the process is rejected by throwing a {@link WebhookConnectorException}, which
+     * the runtime turns into the HTTP status without correlating.
+     *
      * @return WebhookResult indicating how to handle the webhook.
-     * @throws Exception If processing fails.
+     * @throws WebhookConnectorException If the request is rejected (401, 400) or cannot be processed (500).
      */
     @Override
     public WebhookResult triggerWebhook(WebhookProcessingPayload payload) throws Exception {
@@ -162,20 +168,25 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
 
         if (rawBody == null || rawBody.length == 0) {
             LOGGER.warn("Received Apify webhook with empty body.");
-            return createErrorResult(payload, "Received Apify webhook with empty body.", 400);
+            throw new WebhookConnectorException(400, "Received Apify webhook with empty body.");
+        }
+
+        JsonNode jsonNode;
+        ApifyInboundEvent event;
+        try {
+            jsonNode = OBJECT_MAPPER.readTree(new String(rawBody, StandardCharsets.UTF_8));
+            event = OBJECT_MAPPER.treeToValue(jsonNode, ApifyInboundEvent.class);
+        } catch (JsonProcessingException e) {
+            LOGGER.warn("Failed to parse Apify webhook body as ApifyInboundEvent.", e);
+            throw new WebhookConnectorException(400, PARSE_FAILURE_MESSAGE);
+        }
+
+        if (event == null) {
+            LOGGER.warn("Failed to parse Apify webhook body as ApifyInboundEvent.");
+            throw new WebhookConnectorException(400, PARSE_FAILURE_MESSAGE);
         }
 
         try {
-            String bodyString = new String(rawBody, StandardCharsets.UTF_8);
-            JsonNode jsonNode = OBJECT_MAPPER.readTree(bodyString);
-
-            ApifyInboundEvent event = OBJECT_MAPPER.treeToValue(jsonNode, ApifyInboundEvent.class);
-
-            if (event == null) {
-                LOGGER.warn("Failed to parse Apify webhook body as ApifyInboundEvent.");
-                return createErrorResult(payload, "Failed to parse Apify webhook body as ApifyInboundEvent.", 400);
-            }
-
             // Build the result map to pass to the process
             ApifyWebhookResponse connectorData = buildConnectorData(event);
 
@@ -189,12 +200,10 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
             // Return successful result with correlation data
             return createSuccessResult(mappedRequest, connectorData);
 
-        } catch (JsonProcessingException e) {
-            LOGGER.warn("Failed to parse Apify webhook body as ApifyInboundEvent.", e);
-            return createErrorResult(payload, "Failed to parse Apify webhook body as ApifyInboundEvent.", 400);
         } catch (Exception e) {
             LOGGER.error("Failed to process Apify webhook as ApifyInboundEvent: {}.", e.getMessage(), e);
-            return createErrorResult(payload, "Failed to process Apify webhook as ApifyInboundEvent: " + e.getMessage() + ".", 500);
+            throw new WebhookConnectorException(500,
+                    "Failed to process Apify webhook as ApifyInboundEvent: " + e.getMessage() + ".");
         }
     }
 
@@ -502,23 +511,6 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
     }
 
     /**
-     * Creates an error WebhookResult.
-     * 
-     * @param payload      The WebhookProcessingPayload object.
-     * @param errorMessage The error message.
-     * @return The WebhookResult object.
-     */
-    private WebhookResult createErrorResult(WebhookProcessingPayload payload, String errorMessage, int statusCode) {
-        LOGGER.debug("Creating error WebhookResult with error message: {}.", errorMessage);
-        MappedHttpRequest request = new MappedHttpRequest(
-                null,
-                withoutAuthorization(payload.headers()),
-                payload.params());
-
-        return new ErrorWebhookResult(request, errorMessage, statusCode);
-    }
-
-    /**
      * Record-based implementation of WebhookResult for successful webhook
      * processing.
      * Returns HTTP 200 with a success status.
@@ -537,32 +529,6 @@ public class ApifyInboundExecutable implements WebhookConnectorExecutable {
                     Map.of("status", "ok"),
                     Map.of("Content-Type", "application/json"),
                     200);
-        }
-    }
-
-    /**
-     * Record-based implementation of WebhookResult for error cases.
-     * Returns error HTTP status code and error message.
-     * 
-     * @param request      The MappedHttpRequest object.
-     * @param errorMessage The error message.
-     * @return The WebhookResult object.
-     */
-    private record ErrorWebhookResult(
-            MappedHttpRequest request,
-            String errorMessage, int statusCode) implements WebhookResult {
-
-        @Override
-        public Map<String, Object> connectorData() {
-            return Map.of("error", errorMessage);
-        }
-
-        @Override
-        public Function<WebhookResultContext, WebhookHttpResponse> response() {
-            return ctx -> new WebhookHttpResponse(
-                    Map.of("error", errorMessage),
-                    Map.of("Content-Type", "application/json"),
-                    statusCode);
         }
     }
 }

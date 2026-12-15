@@ -33,6 +33,7 @@ import static org.mockito.Mockito.when;
 
 import io.camunda.connector.api.inbound.Health;
 import io.camunda.connector.api.inbound.InboundConnectorContext;
+import io.camunda.connector.api.inbound.webhook.WebhookConnectorException;
 import io.camunda.connector.api.inbound.webhook.WebhookProcessingPayload;
 import io.camunda.connector.api.inbound.webhook.WebhookResult;
 import io.camunda.connector.apify.common.ApifyClient;
@@ -346,30 +347,41 @@ class ApifyInboundExecutableTest {
             assertThat(result.connectorData().get("status")).isEqualTo("SUCCEEDED");
         }
 
+        // The runtime correlates every WebhookResult that triggerWebhook returns, so a rejected
+        // request must throw: a returned error result would still start or advance a process.
+
         @Test
-        void shouldReturnErrorResultForEmptyBody() throws Exception {
+        void shouldRejectEmptyBodyWithoutCorrelating() {
             WebhookProcessingPayload payload = mock(WebhookProcessingPayload.class);
             when(payload.rawBody()).thenReturn(null);
             when(payload.headers()).thenReturn(AUTHORIZED_HEADERS);
-            when(payload.params()).thenReturn(Map.of());
 
-            WebhookResult result = executable.triggerWebhook(payload);
-
-            assertThat(result).isNotNull();
-            assertThat(result.connectorData()).containsKey("error");
+            assertRejected(payload, 400, "empty body");
         }
 
         @Test
-        void shouldReturnErrorResultForMalformedJson() throws Exception {
-            String malformedJson = "{ this is not valid json }";
+        void shouldRejectMalformedJsonWithoutCorrelating() {
+            assertRejected(authorizedPayload("{ this is not valid json }"), 400,
+                    "Failed to parse Apify webhook body");
+        }
 
-            WebhookProcessingPayload payload = createMockPayload(malformedJson);
+        @Test
+        void shouldRejectJsonNullBodyWithoutCorrelating() {
+            assertRejected(authorizedPayload("null"), 400, "Failed to parse Apify webhook body");
+        }
 
-            WebhookResult result = executable.triggerWebhook(payload);
+        private WebhookProcessingPayload authorizedPayload(String body) {
+            WebhookProcessingPayload payload = mock(WebhookProcessingPayload.class);
+            when(payload.rawBody()).thenReturn(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            when(payload.headers()).thenReturn(AUTHORIZED_HEADERS);
+            return payload;
+        }
 
-            assertThat(result).isNotNull();
-            assertThat(result.connectorData()).containsKey("error");
-            assertThat(result.connectorData().get("error").toString()).contains("Failed to parse Apify webhook body");
+        private void assertRejected(WebhookProcessingPayload payload, int statusCode, String message) {
+            assertThatThrownBy(() -> executable.triggerWebhook(payload))
+                    .isInstanceOfSatisfying(WebhookConnectorException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(statusCode))
+                    .hasMessageContaining(message);
         }
 
         @Test
