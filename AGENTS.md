@@ -26,7 +26,7 @@ in `CONTRIBUTING.md` and `DEVELOPMENT.md`, and the release process is in `RELEAS
 ## Commands
 
 ```bash
-mvn clean verify                                        # build + 128 unit tests (what CI runs)
+mvn clean verify                                        # build + 146 unit tests (what CI runs)
 mvn clean package -DskipTests -Dversion.connectors=8.9.0  # JAR for Camunda 8.9 (default is 8.8.8; 8.10 uses 8.10.0)
 ```
 
@@ -69,7 +69,9 @@ Behaviour that isn't obvious from the field names:
   task's saved input applies. In both, `inputJson` can be a JSON object or a JSON string.
 - `waitForFinish` (and Scrape Single URL, which always waits) polls
   `GET /v2/actor-runs/{id}?waitForFinish=1` in a `while (true)` loop with **no deadline**. The
-  job worker thread stays busy until the run reaches a terminal state.
+  job worker thread stays busy until the run reaches a terminal state. If Zeebe re-activates the
+  job (same element instance key) while it waits, `startOrJoinRunAndWait` joins the run in flight
+  instead of starting another. The registry (`RUNS_IN_FLIGHT`) is per JVM, not shared by replicas.
 - Scrape Single URL runs `apify/website-content-crawler` (hard-coded ID `aYG0l9s7dbB7j3gbS`)
   for a single page. It returns the first dataset item with `text` removed, to keep the output
   small for AI agents.
@@ -113,13 +115,16 @@ so it is retried too.
 - The webhook's `idempotencyKey` is a SHA-256 of `callbackUrl:resourceId`. Apify returns the
   existing webhook when a key repeats, so activating again for the same URL and resource (e.g.
   after a runtime restart that skipped `deactivate`) doesn't create a duplicate. Don't add
-  anything that changes per activation to that key.
+  anything that changes per activation to that key. On a repeat, the connector adopts the
+  existing webhook's secret, or PUTs one derived from token + key if it has none.
 - `deactivate` deletes the webhook. `ApifyClient.deleteWebhook` treats a 404 as success.
 - `triggerWebhook` parses the body (the shape comes from `ApifyPayloadTemplate`) into
   `ApifyInboundEvent` and returns `ApifyWebhookResponse` as the process variables (`eventType`,
   `runId`, `status`, `defaultDatasetId`, the full `resource`, …). An empty or unparsable body
-  returns HTTP 400, and other failures return 500. Incoming requests are not authenticated or
-  signature-checked.
+  returns HTTP 400, and other failures return 500 (thrown as `WebhookConnectorException`, so the
+  runtime doesn't correlate). Each request must carry `Authorization: Bearer <secret>`, a random
+  secret registered in the webhook's `headersTemplate` on activation; otherwise it gets 401. The
+  header is stripped from the request data passed to the process.
 
 ## Conventions and gotchas
 
