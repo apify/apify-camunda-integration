@@ -26,7 +26,7 @@ in `CONTRIBUTING.md` and `DEVELOPMENT.md`, and the release process is in `RELEAS
 ## Commands
 
 ```bash
-mvn clean verify                                        # build + 146 unit tests (what CI runs)
+mvn clean verify                                        # build + 149 unit tests (what CI runs)
 mvn clean package -DskipTests -Dversion.connectors=8.9.0  # JAR for Camunda 8.9 (default is 8.8.8; 8.10 uses 8.10.0)
 ```
 
@@ -70,8 +70,9 @@ Behaviour that isn't obvious from the field names:
 - `waitForFinish` (and Scrape Single URL, which always waits) polls
   `GET /v2/actor-runs/{id}?waitForFinish=1` in a `while (true)` loop with **no deadline**. The
   job worker thread stays busy until the run reaches a terminal state. If Zeebe re-activates the
-  job (same element instance key) while it waits, `startOrJoinRunAndWait` joins the run in flight
-  instead of starting another. The registry (`RUNS_IN_FLIGHT`) is per JVM, not shared by replicas.
+  job (same element instance key) while it waits, or retries it after a failed status poll,
+  `startOrJoinRunAndWait` joins the run in flight instead of starting another. The registry
+  (`RUNS_IN_FLIGHT`) is per JVM, not shared by replicas.
 - Scrape Single URL runs `apify/website-content-crawler` (hard-coded ID `aYG0l9s7dbB7j3gbS`)
   for a single page. It returns the first dataset item with `text` removed, to keep the output
   small for AI agents.
