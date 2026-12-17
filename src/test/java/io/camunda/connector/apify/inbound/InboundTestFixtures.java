@@ -2,6 +2,7 @@ package io.camunda.connector.apify.inbound;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,6 +33,18 @@ public final class InboundTestFixtures {
     public static final String VALID_WEBHOOK_RESPONSE = """
             {"data":{"id":"webhook-123"}}
             """;
+
+    /**
+     * Webhook secret that {@link #webhookWithSecretMock(String)} reports as already registered in Apify.
+     */
+    public static final String TEST_WEBHOOK_SECRET = "test-webhook-secret";
+
+    /**
+     * Headers of a webhook delivery that carries {@link #TEST_WEBHOOK_SECRET}.
+     */
+    public static final Map<String, String> AUTHORIZED_HEADERS = Map.of(
+            "Content-Type", "application/json",
+            "Authorization", "Bearer " + TEST_WEBHOOK_SECRET);
 
     /**
      * Private constructor to prevent instantiation.
@@ -87,9 +100,40 @@ public final class InboundTestFixtures {
     public static WebhookProcessingPayload createMockPayload(String body) {
         WebhookProcessingPayload payload = mock(WebhookProcessingPayload.class);
         when(payload.rawBody()).thenReturn(body.getBytes(StandardCharsets.UTF_8));
-        when(payload.headers()).thenReturn(Map.of("Content-Type", "application/json"));
+        when(payload.headers()).thenReturn(AUTHORIZED_HEADERS);
         when(payload.params()).thenReturn(Map.of());
         return payload;
+    }
+
+    /**
+     * Activates the executable against an Apify webhook whose headers template already holds
+     * {@link #TEST_WEBHOOK_SECRET}, so payloads from {@link #createMockPayload(String)} pass
+     * the source check.
+     */
+    public static void activateWithTestSecret(ApifyInboundExecutable executable) throws Exception {
+        InboundConnectorContext context = createMockContext("test-token", ResourceType.ACTOR, "my-actor-id",
+                "test-context-123");
+        try (MockedConstruction<ApifyClient> ignored = mockConstruction(ApifyClient.class,
+                webhookWithSecretMock(TEST_WEBHOOK_SECRET))) {
+            executable.activate(context);
+        }
+    }
+
+    /**
+     * Mock initializer for ApifyClient whose created (or deduplicated) webhook already has a
+     * headers template with the given bearer secret.
+     *
+     * @param secret The secret in the webhook's {@code Authorization} header template.
+     * @return A MockInitializer for ApifyClient.
+     */
+    public static MockedConstruction.MockInitializer<ApifyClient> webhookWithSecretMock(String secret) {
+        return (mock, ctx) -> {
+            ApifyClient.ResponseResult createResult = mock(ApifyClient.ResponseResult.class);
+            String headersTemplate = OBJECT_MAPPER.writeValueAsString(Map.of("Authorization", "Bearer " + secret));
+            when(createResult.getResponseBody()).thenReturn(OBJECT_MAPPER.writeValueAsString(
+                    Map.of("data", Map.of("id", "webhook-123", "headersTemplate", headersTemplate))));
+            when(mock.createWebhook(anyString(), anyString())).thenReturn(createResult);
+        };
     }
 
     /**

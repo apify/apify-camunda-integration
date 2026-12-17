@@ -3,6 +3,7 @@ package io.camunda.connector.apify.common;
 import org.apache.hc.client5.http.classic.methods.HttpDelete;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.classic.methods.HttpPut;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.core5.http.ClassicHttpRequest;
@@ -40,6 +41,7 @@ public class ApifyClient implements AutoCloseable {
     private static final int DEFAULT_EXP_BACKOFF_RETRIES = 3;
 
     private final CloseableHttpClient httpClient;
+    private final String apiUrl;
     private final String webFetchUrl;
 
     public ApifyClient() {
@@ -47,7 +49,12 @@ public class ApifyClient implements AutoCloseable {
     }
 
     ApifyClient(String webFetchUrl) {
+        this(APIFY_API_URL, webFetchUrl);
+    }
+
+    ApifyClient(String apiUrl, String webFetchUrl) {
         this.httpClient = HttpClients.createDefault();
+        this.apiUrl = apiUrl;
         this.webFetchUrl = webFetchUrl;
     }
 
@@ -67,7 +74,7 @@ public class ApifyClient implements AutoCloseable {
      */
     private ResponseResult executeRequest(Method method, String urlPath, String authToken, String body)
             throws IOException {
-        URI baseUri = URI.create(APIFY_API_URL);
+        URI baseUri = URI.create(apiUrl);
         URI fullUri = baseUri.resolve(urlPath);
         String fullUrl = fullUri.toString();
 
@@ -219,6 +226,12 @@ public class ApifyClient implements AutoCloseable {
                     ((HttpPost) request).setEntity(new StringEntity(body, ContentType.APPLICATION_JSON));
                 }
                 break;
+            case PUT:
+                request = new HttpPut(url);
+                if (body != null && !body.isEmpty()) {
+                    ((HttpPut) request).setEntity(new StringEntity(body, ContentType.APPLICATION_JSON));
+                }
+                break;
             case DELETE:
                 request = new HttpDelete(url);
                 break;
@@ -286,7 +299,7 @@ public class ApifyClient implements AutoCloseable {
     public ResponseResult getDatasetItems(String datasetId, String authToken, Integer offset, Integer limit)
             throws IOException {
         try {
-            URIBuilder builder = new URIBuilder(APIFY_API_URL)
+            URIBuilder builder = new URIBuilder(apiUrl)
                     .setPath("/v2/datasets/" + datasetId + "/items")
                     .setParameter("format", "json");
 
@@ -322,7 +335,7 @@ public class ApifyClient implements AutoCloseable {
     public ResponseResult getKeyValueStoreRecord(String storeId, String recordKey, String authToken)
             throws IOException {
         try {
-            URIBuilder builder = new URIBuilder(APIFY_API_URL)
+            URIBuilder builder = new URIBuilder(apiUrl)
                     .setPath("/v2/key-value-stores/" + storeId + "/records/" + recordKey);
 
             URI uri = builder.build();
@@ -365,7 +378,7 @@ public class ApifyClient implements AutoCloseable {
     public ResponseResult runActor(String authToken, String actorId, String inputJson, RunOptions runOptions)
             throws IOException {
         try {
-            URIBuilder builder = new URIBuilder(APIFY_API_URL)
+            URIBuilder builder = new URIBuilder(apiUrl)
                     .setPath("/v2/actors/" + actorId + "/runs");
 
             if (runOptions != null) {
@@ -408,7 +421,7 @@ public class ApifyClient implements AutoCloseable {
     public ResponseResult runTask(String authToken, String taskId, String inputJson, RunOptions runOptions)
             throws IOException {
         try {
-            URIBuilder builder = new URIBuilder(APIFY_API_URL)
+            URIBuilder builder = new URIBuilder(apiUrl)
                     .setPath("/v2/actor-tasks/" + taskId + "/runs");
 
             if (runOptions != null) {
@@ -520,6 +533,19 @@ public class ApifyClient implements AutoCloseable {
      */
     public ResponseResult createWebhook(String authToken, String webhookJson) throws IOException {
         return executeRequest(Method.POST, "/v2/webhooks", authToken, webhookJson);
+    }
+
+    /**
+     * Updates a webhook in Apify. Fields missing from {@code webhookJson} keep their current values.
+     *
+     * @param authToken   The authentication token
+     * @param webhookId   The ID of the webhook to update
+     * @param webhookJson The fields to change as JSON string
+     * @return ResponseResult containing the updated webhook
+     * @throws IOException if the request fails
+     */
+    public ResponseResult updateWebhook(String authToken, String webhookId, String webhookJson) throws IOException {
+        return executeRequest(Method.PUT, "/v2/webhooks/" + webhookId, authToken, webhookJson);
     }
 
     /**

@@ -60,6 +60,10 @@ Versioning uses commit semantics:
 - Do not bump template version for JAR-only code changes.
 - Change template `id` suffix (`:v1` -> `:v2`) for breaking template redesigns.
 
+The `Template version` workflow enforces the first rule: a PR that changes a template's JSON without
+raising its `version` fails. Formatting-only changes and a changed `id` pass. The workflow runs only
+when `element-templates/**` changes, so don't make it a required status check.
+
 ## Distribution channels
 
 Two channels are supported:
