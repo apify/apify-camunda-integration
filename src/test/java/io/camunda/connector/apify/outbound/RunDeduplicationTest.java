@@ -1,9 +1,11 @@
 package io.camunda.connector.apify.outbound;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -16,6 +18,7 @@ import io.camunda.connector.apify.outbound.dto.Operation;
 import io.camunda.connector.apify.outbound.dto.RunActorInput;
 import io.camunda.connector.apify.outbound.dto.RunTaskInput;
 import io.camunda.connector.apify.outbound.dto.ScrapeSingleUrlInput;
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
@@ -94,6 +97,54 @@ class RunDeduplicationTest {
     function.execute(context);
 
     assertThat(runsStarted).hasValue(2);
+  }
+
+  @Test
+  void retryAfterStatusPollFailureJoinsTheRunAlreadyStarted() throws Exception {
+    when(client.getRunStatus(eq(RUN_ID), anyString(), any()))
+        .thenThrow(new IOException("status failed"))
+        .thenReturn(result(SUCCEEDED));
+    ApifyFunction function = new ApifyFunction(() -> client);
+    OutboundConnectorContext context = context(runActorRequest(true), 106L);
+
+    assertThatThrownBy(() -> function.execute(context)).isInstanceOf(RuntimeException.class);
+    function.execute(context);
+
+    assertThat(runsStarted).hasValue(1);
+  }
+
+  @Test
+  void joinedRunIsForgottenOnceItFinishes() throws Exception {
+    when(client.getRunStatus(eq(RUN_ID), anyString(), any()))
+        .thenThrow(new IOException("status failed"))
+        .thenReturn(result(SUCCEEDED));
+    ApifyFunction function = new ApifyFunction(() -> client);
+    OutboundConnectorContext context = context(runActorRequest(true), 107L);
+
+    assertThatThrownBy(() -> function.execute(context)).isInstanceOf(RuntimeException.class);
+    function.execute(context);
+    function.execute(context);
+
+    assertThat(runsStarted).hasValue(2);
+  }
+
+  @Test
+  void retryAfterAFailedStartStartsANewRun() throws Exception {
+    // doAnswer, because when(client.runActor(...)) would call the stub from stubClient and count it.
+    doAnswer(inv -> {
+      if (runsStarted.incrementAndGet() == 1) {
+        throw new IOException("start failed");
+      }
+      return result(RUNNING);
+    }).when(client).runActor(anyString(), anyString(), any(), any());
+    when(client.getRunStatus(eq(RUN_ID), anyString(), any())).thenReturn(result(SUCCEEDED));
+    ApifyFunction function = new ApifyFunction(() -> client);
+    OutboundConnectorContext context = context(runActorRequest(true), 108L);
+
+    assertThatThrownBy(() -> function.execute(context)).isInstanceOf(RuntimeException.class);
+    function.execute(context);
+
+    assertThat(runsStarted).as("start attempts").hasValue(2);
   }
 
   @Test

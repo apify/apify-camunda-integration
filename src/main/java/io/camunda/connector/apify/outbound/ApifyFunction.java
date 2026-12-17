@@ -555,8 +555,11 @@ public class ApifyFunction implements OutboundConnectorFunction {
    *
    * <p>Zeebe re-activates a job that outlives its job timeout (the same element instance key)
    * while the first execution is still polling, so without this every timeout would start, and
-   * bill, another run. The entry is removed once waiting ends, so a Zeebe retry after a failure
-   * starts a fresh run. The registry is per JVM: runtime replicas don't share it.
+   * bill, another run. The entry stays until a poll sees the run in a terminal status, so a Zeebe
+   * retry after a failed status poll also joins the run instead of starting another. Only a
+   * failure to start the run removes it early, so that retry starts a fresh run. An entry whose
+   * poll failed and that no retry ever reaches (retries exhausted, instance cancelled) stays until
+   * the runtime restarts. The registry is per JVM: runtime replicas don't share it.
    *
    * <p>The overlap depends on the connectors runtime running job handlers concurrently, which it
    * does by default: 8.9+ bundles give each job its own virtual thread
@@ -573,23 +576,31 @@ public class ApifyFunction implements OutboundConnectorFunction {
       String runId = awaitRunId(runInFlight);
       LOGGER.info("Run {} is already in progress for element instance {}, waiting for it instead of starting a new run",
           runId, elementInstanceKey);
-      return pollRunStatus(apifyClient, runId, authToken);
+      return pollUntilFinished(elementInstanceKey, runInFlight, apifyClient, runId, authToken);
     }
 
+    String runId;
     try {
-      String runId = extractRunId(startRun.start());
+      runId = extractRunId(startRun.start());
       if (runId == null) {
         throw new IOException("Could not extract run ID from response");
       }
-      ownRun.complete(runId);
-      return pollRunStatus(apifyClient, runId, authToken);
     } catch (Throwable e) {
-      // No-op once the run ID is known; otherwise a waiting re-activation fails the same way.
+      // A waiting re-activation fails the same way, and the Zeebe retry starts a fresh run.
       ownRun.completeExceptionally(e);
-      throw e;
-    } finally {
       RUNS_IN_FLIGHT.remove(elementInstanceKey, ownRun);
+      throw e;
     }
+    ownRun.complete(runId);
+    return pollUntilFinished(elementInstanceKey, ownRun, apifyClient, runId, authToken);
+  }
+
+  /** Polls to a terminal status, then forgets the run. A failed poll keeps it for the retry. */
+  private String pollUntilFinished(long elementInstanceKey, CompletableFuture<String> run,
+      ApifyClient apifyClient, String runId, String authToken) throws IOException {
+    String finalStatus = pollRunStatus(apifyClient, runId, authToken);
+    RUNS_IN_FLIGHT.remove(elementInstanceKey, run);
+    return finalStatus;
   }
 
   private static String awaitRunId(CompletableFuture<String> runInFlight) throws IOException {
