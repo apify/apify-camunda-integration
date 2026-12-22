@@ -62,6 +62,20 @@ jobs:
           custom_version: ${{ inputs.custom_version }}
           existing_changelog_path: CHANGELOG.md
 
+      # git-cliff-release@v1.1.2 has its own "Nothing to release" check, but runs it outside the git
+      # repository, so it never fires. Without this step, a release with nothing to bump replaces the
+      # files and notes of the existing one.
+      - name: Fail if the version is already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release_metadata.outputs.tag_name }}
+        run: |
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -qxF "refs/tags/$TAG" <<<"$existing"; then
+            echo "::error title=Version already released::$TAG already exists. Check that main has a feat: or fix: commit since then, or pass a custom version."
+            exit 1
+          fi
+
   build_and_test:
     name: Build and test
     needs: release_metadata

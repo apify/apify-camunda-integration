@@ -17,7 +17,7 @@ Releases are created by GitHub Actions workflow [`Create a release`](.github/wor
 
 ## What the workflow does
 
-1. Compute version and notes with [git-cliff](https://git-cliff.org/).
+1. Compute version and notes with [git-cliff](https://git-cliff.org/). Stop if the version's tag already exists.
 2. Build and test (`mvn clean verify`).
 3. Bump `pom.xml` and update `CHANGELOG.md`.
 4. Commit and push release bump to `main`.
@@ -53,6 +53,10 @@ Versioning uses commit semantics:
 - `feat:` -> minor
 - `fix:` -> patch
 - `feat!:` / `fix!:` / `BREAKING CHANGE:` -> major
+
+Release notes come from the same commit subjects on `main`, whichever release type you choose. A squash
+merge leaves only the PR title there, so give a PR with user-facing changes a `feat:` or `fix:` title. To
+get one note per commit, use a merge commit or rebase instead.
 
 ## Element template version policy
 
