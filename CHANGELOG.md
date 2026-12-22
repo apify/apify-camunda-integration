@@ -4,9 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.1](https://github.com/apify/apify-camunda-integration/releases/tag/v1.0.1) (2026-12-22)
 
+### 🐛 Bug Fixes
 
-## [1.0.0](https://github.com/apify/apify-camunda-integration/releases/tag/v1.0.0) (2026-12-22)
-
+- Authenticate inbound webhook deliveries with a secret header
+- Reject unprocessable inbound webhooks without correlating them
+- Add a secret to existing webhooks that have none
+- Reuse the in-flight Apify run when Zeebe re-activates a timed-out job
+- Keep the run in flight when a status poll fails
+- Point the Camunda webhook URL help text at the self-hosted runtime
+- **deps:** Bump httpcomponents and GitHub Actions
 
 ## [1.0.0](https://github.com/apify/apify-camunda-integration/releases/tag/v1.0.0) (2026-11-25)
 
