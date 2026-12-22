@@ -1,0 +1,27 @@
+name: Template version
+
+# Runs only when a template (or this check) changes. Don't make it a required status check:
+# a path-filtered workflow that doesn't run leaves a required check pending.
+on:
+  pull_request:
+    paths:
+      - 'element-templates/**'
+      - '.github/scripts/check-template-versions.sh'
+      - '.github/workflows/template-version.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  check-template-version:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # HEAD is the PR merge commit, so HEAD^1 is the base branch it merges into.
+          fetch-depth: 2
+
+      - name: Require a version bump for changed templates
+        run: bash .github/scripts/check-template-versions.sh HEAD^1 HEAD

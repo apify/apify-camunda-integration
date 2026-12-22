@@ -58,7 +58,8 @@
         <version.assertj>3.27.7</version.assertj>
         <version.junit-jupiter>6.0.3</version.junit-jupiter>
         <version.mockito>5.23.0</version.mockito>
-        <version.httpclient>5.6</version.httpclient>
+        <version.httpclient>5.6.6</version.httpclient>
+        <version.httpcore>5.4.4</version.httpcore>
         <java.version>21</java.version>
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
@@ -95,14 +96,14 @@
         <dependency>
             <groupId>org.apache.httpcomponents.core5</groupId>
             <artifactId>httpcore5</artifactId>
-            <version>5.4.2</version>
+            <version>${version.httpcore}</version>
             <scope>provided</scope>
         </dependency>
 
         <dependency>
             <groupId>org.apache.httpcomponents.core5</groupId>
             <artifactId>httpcore5-h2</artifactId>
-            <version>5.4.2</version>
+            <version>${version.httpcore}</version>
             <scope>provided</scope>
         </dependency>
 

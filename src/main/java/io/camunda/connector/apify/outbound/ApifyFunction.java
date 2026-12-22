@@ -37,6 +37,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 @OutboundConnector(
     name = "APIFY",
@@ -68,13 +72,26 @@ public class ApifyFunction implements OutboundConnectorFunction {
   private static final String WEB_CONTENT_SCRAPER_ACTOR_ID = "aYG0l9s7dbB7j3gbS";
   private static final List<String> WEB_FETCH_FORMATS = List.of("markdown", "html", "text", "links", "raw");
 
+  // Run IDs being waited for, by element instance key. See startOrJoinRunAndWait.
+  private static final ConcurrentHashMap<Long, CompletableFuture<String>> RUNS_IN_FLIGHT = new ConcurrentHashMap<>();
+
+  private final Supplier<ApifyClient> clientFactory;
+
+  public ApifyFunction() {
+    this(ApifyClient::new);
+  }
+
+  ApifyFunction(Supplier<ApifyClient> clientFactory) {
+    this.clientFactory = clientFactory;
+  }
+
   @Override
   public Object execute(OutboundConnectorContext context) {
     final var connectorRequest = context.bindVariables(ApifyRequest.class);
-    return executeConnector(connectorRequest);
+    return executeConnector(connectorRequest, context.getJobContext().getElementInstanceKey());
   }
 
-  private ApifyResult executeConnector(final ApifyRequest connectorRequest) {
+  private ApifyResult executeConnector(final ApifyRequest connectorRequest, long elementInstanceKey) {
     String operationType = connectorRequest.operation().type();
 
     Authentication authentication = connectorRequest.authentication();
@@ -87,13 +104,13 @@ public class ApifyFunction implements OutboundConnectorFunction {
     // Handle different operation types
     switch (operationType) {
       case "runActor":
-        return handleRunActor(authentication, apifyRequestInput);
+        return handleRunActor(authentication, apifyRequestInput, elementInstanceKey);
       case "runTask":
-        return handleRunTask(authentication, apifyRequestInput);
+        return handleRunTask(authentication, apifyRequestInput, elementInstanceKey);
       case "getDatasetItems":
         return handleGetDatasetItems(authentication, apifyRequestInput);
       case "scrapeSingleUrl":
-        return handleScrapeSingleUrl(authentication, apifyRequestInput);
+        return handleScrapeSingleUrl(authentication, apifyRequestInput, elementInstanceKey);
       case "getKeyValueStoreRecord":
         return handleGetKeyValueStoreRecord(authentication, apifyRequestInput);
       case "webFetch":
@@ -103,7 +120,8 @@ public class ApifyFunction implements OutboundConnectorFunction {
     }
   }
 
-  private ApifyResult handleRunActor(Authentication authentication, ApifyRequestInput apifyRequestInput) {
+  private ApifyResult handleRunActor(
+      Authentication authentication, ApifyRequestInput apifyRequestInput, long elementInstanceKey) {
     if (apifyRequestInput == null || apifyRequestInput.runActorInput() == null) {
       throw new ConnectorInputException("Error: runActorInput is null");
     }
@@ -114,7 +132,7 @@ public class ApifyFunction implements OutboundConnectorFunction {
     // Transform actorId to the format "username~actor-name" if it is not already in that format
     final String actorId = input.actorId().replace("/", "~");
 
-    try (ApifyClient apifyClient = new ApifyClient()) {
+    try (ApifyClient apifyClient = clientFactory.get()) {
       // Get actor details to validate and get build info
       ApifyClient.ResponseResult actorResponseResult = apifyClient.getActor(actorId, authentication.token());
       String actorResponse = actorResponseResult.getResponseBody();
@@ -172,19 +190,17 @@ public class ApifyFunction implements OutboundConnectorFunction {
         input.buildTag(),
         null // Don't wait for finish initially
       );
-      ApifyClient.ResponseResult runResponseResult = apifyClient.runActor(
+      RunStarter startRun = () -> apifyClient.runActor(
         authentication.token(),
         actorId,
         mergedInputJson,
         runOptions
-      );
-      String response = runResponseResult.getResponseBody();
-      
-      // If waitForFinish is true, poll for completion
-      if (Boolean.TRUE.equals(input.waitForFinish())) {
-        response = pollRunStatus(apifyClient, response, authentication.token());
-      }
-      
+      ).getResponseBody();
+
+      String response = Boolean.TRUE.equals(input.waitForFinish())
+          ? startOrJoinRunAndWait(elementInstanceKey, apifyClient, authentication.token(), startRun)
+          : startRun.start();
+
       return new RunActorResponse(response);
     } catch (ApifyApiException e) {
       throw raiseApiFailure(e, "runActor", "Actor", input.actorId());
@@ -194,7 +210,8 @@ public class ApifyFunction implements OutboundConnectorFunction {
     }
   }
 
-  private ApifyResult handleRunTask(Authentication authentication, ApifyRequestInput apifyRequestInput) {
+  private ApifyResult handleRunTask(
+      Authentication authentication, ApifyRequestInput apifyRequestInput, long elementInstanceKey) {
     LOGGER.info("Handling runTask operation");
     if (apifyRequestInput == null || apifyRequestInput.runTaskInput() == null) {
       throw new ConnectorInputException("Error: runTaskInput is null");
@@ -206,7 +223,7 @@ public class ApifyFunction implements OutboundConnectorFunction {
     // Transform taskId to the format "username~task-name" if it is not already in that format
     final String taskId = input.taskId().replace("/", "~");
 
-    try (ApifyClient apifyClient = new ApifyClient()) {
+    try (ApifyClient apifyClient = clientFactory.get()) {
       // Check if task exists
       String taskResponse = apifyClient.getTask(taskId, authentication.token()).getResponseBody();
       if (taskResponse == null || taskResponse.trim().isEmpty()) {
@@ -232,19 +249,18 @@ public class ApifyFunction implements OutboundConnectorFunction {
         input.buildTag(),
         null // Don't wait for finish initially
       );
-      ApifyClient.ResponseResult runResponseResult = apifyClient.runTask(
+      final String taskInputJson = inputJson;
+      RunStarter startRun = () -> apifyClient.runTask(
         authentication.token(),
         taskId,
-        inputJson,
+        taskInputJson,
         runOptions
-      );
-      String response = runResponseResult.getResponseBody();
-      
-      // If waitForFinish is true, poll for completion
-      if (Boolean.TRUE.equals(input.waitForFinish())) {
-        response = pollRunStatus(apifyClient, response, authentication.token());
-      }
-      
+      ).getResponseBody();
+
+      String response = Boolean.TRUE.equals(input.waitForFinish())
+          ? startOrJoinRunAndWait(elementInstanceKey, apifyClient, authentication.token(), startRun)
+          : startRun.start();
+
       return new RunTaskResponse(response);
     } catch (ApifyApiException e) {
       throw raiseApiFailure(e, "runTask", "Task", input.taskId());
@@ -325,7 +341,7 @@ public class ApifyFunction implements OutboundConnectorFunction {
     
     validateAuthentication(authentication);
     
-    try (ApifyClient apifyClient = new ApifyClient()) {
+    try (ApifyClient apifyClient = clientFactory.get()) {
       
       String datasetItems = apifyClient.getDatasetItems(
         datasetInput.datasetId(),
@@ -344,7 +360,8 @@ public class ApifyFunction implements OutboundConnectorFunction {
     }
   }
 
-  private ApifyResult handleScrapeSingleUrl(Authentication authentication, ApifyRequestInput apifyRequestInput) {
+  private ApifyResult handleScrapeSingleUrl(
+      Authentication authentication, ApifyRequestInput apifyRequestInput, long elementInstanceKey) {
     if (apifyRequestInput == null || apifyRequestInput.scrapeSingleUrlInput() == null) {
       throw new ConnectorInputException("Error: scrapeSingleUrlInput is null");
     }
@@ -354,7 +371,7 @@ public class ApifyFunction implements OutboundConnectorFunction {
     var input = apifyRequestInput.scrapeSingleUrlInput();
     URLValidator.validateUrl(input.url());
 
-    try (ApifyClient apifyClient = new ApifyClient()) {
+    try (ApifyClient apifyClient = clientFactory.get()) {
       // Build input for web content scraper actor
       Map<String, Object> actorInput = new HashMap<>();
       Map<String, Object> startUrlObj = new HashMap<>();
@@ -377,15 +394,16 @@ public class ApifyFunction implements OutboundConnectorFunction {
         null,
         null
       );
-      String runStartResponse = apifyClient.runActor(
+      String finalRunResponse = startOrJoinRunAndWait(
+        elementInstanceKey,
+        apifyClient,
         authentication.token(),
-        WEB_CONTENT_SCRAPER_ACTOR_ID,
-        mergedInputJson,
-        runOptions
-      ).getResponseBody();
-
-      // Poll for finished status
-      String finalRunResponse = pollRunStatus(apifyClient, runStartResponse, authentication.token());
+        () -> apifyClient.runActor(
+          authentication.token(),
+          WEB_CONTENT_SCRAPER_ACTOR_ID,
+          mergedInputJson,
+          runOptions
+        ).getResponseBody());
       JsonNode runNode = objectMapper.readTree(finalRunResponse);
       JsonNode dataNode = runNode.path("data");
       JsonNode defaultDatasetIdNode = dataNode.isMissingNode() ? null : dataNode.path("defaultDatasetId");
@@ -424,7 +442,7 @@ public class ApifyFunction implements OutboundConnectorFunction {
     JsonNode requestBody = buildWebFetchRequestBody(input);
 
     String responseBody;
-    try (ApifyClient apifyClient = new ApifyClient()) {
+    try (ApifyClient apifyClient = clientFactory.get()) {
       responseBody = apifyClient.webFetch(authentication.token(), requestBody.toString()).getResponseBody();
     } catch (ApifyApiException e) {
       throw raiseApiFailure(e, "webFetch", "URL", input.url());
@@ -526,15 +544,77 @@ public class ApifyFunction implements OutboundConnectorFunction {
     return result;
   }
 
-  private String pollRunStatus(ApifyClient apifyClient, String runResponse, String authToken) throws IOException {
-    // Extract run ID from the response (assuming it's JSON with an "id" field)
-    // This is a simplified approach - in production you might want to use a proper JSON parser
-    String runId = extractRunId(runResponse);
-    if (runId == null) {
-      throw new IOException("Could not extract run ID from response");
+  @FunctionalInterface
+  private interface RunStarter {
+    String start() throws IOException;
+  }
+
+  /**
+   * Starts a run and waits for it, unless a run for the same element instance is already being
+   * waited for in this runtime. Then it waits for that run instead of starting another one.
+   *
+   * <p>Zeebe re-activates a job that outlives its job timeout (the same element instance key)
+   * while the first execution is still polling, so without this every timeout would start, and
+   * bill, another run. The entry stays until a poll sees the run in a terminal status, so a Zeebe
+   * retry after a failed status poll also joins the run instead of starting another. Only a
+   * failure to start the run removes it early, so that retry starts a fresh run. An entry whose
+   * poll failed and that no retry ever reaches (retries exhausted, instance cancelled) stays until
+   * the runtime restarts. The registry is per JVM: runtime replicas don't share it.
+   *
+   * <p>The overlap depends on the connectors runtime running job handlers concurrently, which it
+   * does by default: 8.9+ bundles give each job its own virtual thread
+   * ({@code OutboundConnectorsAutoConfiguration}), and the 8.8 bundle sets
+   * {@code camunda.client.execution-threads=10}. The plain Camunda client default of one thread
+   * would never overlap a job with its own re-activation.
+   */
+  private String startOrJoinRunAndWait(
+      long elementInstanceKey, ApifyClient apifyClient, String authToken, RunStarter startRun)
+      throws IOException {
+    CompletableFuture<String> ownRun = new CompletableFuture<>();
+    CompletableFuture<String> runInFlight = RUNS_IN_FLIGHT.putIfAbsent(elementInstanceKey, ownRun);
+    if (runInFlight != null) {
+      String runId = awaitRunId(runInFlight);
+      LOGGER.info("Run {} is already in progress for element instance {}, waiting for it instead of starting a new run",
+          runId, elementInstanceKey);
+      return pollUntilFinished(elementInstanceKey, runInFlight, apifyClient, runId, authToken);
     }
-    
-    
+
+    String runId;
+    try {
+      runId = extractRunId(startRun.start());
+      if (runId == null) {
+        throw new IOException("Could not extract run ID from response");
+      }
+    } catch (Throwable e) {
+      // A waiting re-activation fails the same way, and the Zeebe retry starts a fresh run.
+      ownRun.completeExceptionally(e);
+      RUNS_IN_FLIGHT.remove(elementInstanceKey, ownRun);
+      throw e;
+    }
+    ownRun.complete(runId);
+    return pollUntilFinished(elementInstanceKey, ownRun, apifyClient, runId, authToken);
+  }
+
+  /** Polls to a terminal status, then forgets the run. A failed poll keeps it for the retry. */
+  private String pollUntilFinished(long elementInstanceKey, CompletableFuture<String> run,
+      ApifyClient apifyClient, String runId, String authToken) throws IOException {
+    String finalStatus = pollRunStatus(apifyClient, runId, authToken);
+    RUNS_IN_FLIGHT.remove(elementInstanceKey, run);
+    return finalStatus;
+  }
+
+  private static String awaitRunId(CompletableFuture<String> runInFlight) throws IOException {
+    try {
+      return runInFlight.join();
+    } catch (CompletionException e) {
+      if (e.getCause() instanceof IOException ioException) {
+        throw ioException;
+      }
+      throw e;
+    }
+  }
+
+  private String pollRunStatus(ApifyClient apifyClient, String runId, String authToken) throws IOException {
     while (true) {
       // Wait for finish automatically waits for 1 second or until the run is terminal
         String statusResponse = apifyClient.getRunStatus(runId, authToken, 1).getResponseBody();
@@ -714,7 +794,7 @@ public class ApifyFunction implements OutboundConnectorFunction {
     
     validateAuthentication(authentication);
     
-    try (ApifyClient apifyClient = new ApifyClient()) {
+    try (ApifyClient apifyClient = clientFactory.get()) {
       
       ApifyClient.ResponseResult result = apifyClient.getKeyValueStoreRecord(
         recordInput.storeId(),
