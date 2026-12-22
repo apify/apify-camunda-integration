@@ -2,6 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.0](https://github.com/apify/apify-camunda-integration/releases/tag/v1.0.0) (2026-12-22)
+
+
 ## [1.0.0](https://github.com/apify/apify-camunda-integration/releases/tag/v1.0.0) (2026-11-25)
 
 ### 🚀 Features
